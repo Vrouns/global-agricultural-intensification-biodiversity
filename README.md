@@ -145,7 +145,7 @@ The app allows exploration of land-use intensity, crop-specific areas, and biodi
 
 - All spatial data aligned to **LUH2 grid (0.25°)**
 - Areas stored as sub-pixel areas (ha)
-- Biodiversity impacts in PDF·m²·yr
+- Biodiversity impacts in PDF·m²
 - Scripts provided for reproducibility and transparency
 
 ---
