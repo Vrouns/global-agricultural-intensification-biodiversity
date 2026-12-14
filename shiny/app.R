@@ -1,464 +1,193 @@
+# Biodiversity Impact Explorer – shinylive version
+# ---------------------------------------------------------------------------
+# Differences to output/shiny/app.R:
+#  * no shinyWidgets / ggplot2 / ggplotly  -> smaller download, faster in WASM
+#  * maps are pre-rendered PNGs (build_site_assets.R), loaded by the browser
+#  * map filter bug fixed (multi-word crop groups and "oilpalm " never matched)
+#  * clear message for combinations without a map (e.g. Pasture + crop group)
+#  * start page lives outside the app (static index.html, loads fast)
+# ---------------------------------------------------------------------------
 library(shiny)
+library(bslib)
 library(dplyr)
 library(plotly)
-library(stringr)
-library(shinyWidgets)
-library(leaflet)
-library(terra)
-library(tidyterra)
-library(ggplot2)
-library(htmltools)  
-library(bslib)
-library(tools)
-library(scales)
-#setwd("output/shiny")
-# data prep ---------------------------------------------------------------
 
-# load data 
-
-# load data 
-data_type <- readRDS("data_LUH2_GCB2025.rds")
-saveRDS(data_type,"data_LUH2_GCB2025.rds", compress = "xz")
-
-?saveRDS
-cols <- c(
-  # Abandoned land
-  "Secondary land" = "#DCD4D0",
-  "High" = "#01665e",
-  "Medium" = "#35978f",
-  "Low"  = "#80cdc1",
-  "Cropland" = "#8c510a",
-  "Pasture" = "#dfc27d",
-  "Plantation" = "#bf812d",
-  "Abandoned" = "#DCD4D0",
-  "Brazil" =  "#900000", 
-  "Peru" = "#ee2400",
-  "Other South America" = "#FFB2B2",
-  "Mexico" = "#74add1",
-  "North America" =  "#4575b4",
-  "Indonesia"="#762a83", 
-  "China" = "#9970ab", 
-  "Other Asia and Pacific" = "#c2a5cf", 
-  "DR Congo" = "#6B990F",
-  "Tanzania" = "#A3CC51", 
-  "Other Africa" = "#E5FFB2", 
-  "Europe" = "#E69F60",
-  "bananas" = "#e3b505",                     # golden yellow
-  "leguminous crops" = "#A7BBEC",            # olive  
-  "maize" = "#8CD790",                       # medium purple 
-  "oilpalm" = "#D81E5B",                     # deep red  
-  "other cereals" = "#9BDEAC",               # cyan-blue  
-  "other crops" = "#7f7f7f",                  # dark grey
-  "other fruits and nuts" = "#FFA420",       # light yellow-beige  
-  "other oilseed crops" = "#F0544F",         # light coral  
-  "rice" = "#588157",                        # viol et  
-  "soybeans" = "#BE6C77",                    # brown  
-  "sugar beverage and spice crops" = "#B3EBF2", # pink-magenta  
-  "vegetables, melons and root/tuber crops" = "#AD8A64"
-)
-
-# Load once in data.R
-raster_lookup <- readRDS("raster_lookup.rds")
-
-coolwarm_hcl <-   c("#002F70","#1A4F97","#336BB8","#4F87D0","#6AA1DE",
-                    "#86B9E8","#A3CDED","#BDDDF0","#D4E8F2","#DCE6ED",
-                    "lightgrey", # neutral color for zero
-                    "#FCFDBFFF", "#FDE992" ,"#FEC98DFF","#FD9567FF","#FA815FFF",
-                    "#F4685CFF" ,"#E85362FF", "#D6456CFF" ,"#C03A76FF" ,"#AB337CFF")
-
-
-
-
-###
-# UI ----------------------------------------------------------------------
-###
-ui <- page_sidebar(
-  
-  title = "Biodiversity Impact Timeseries Explorer",
-  
-  sidebar = sidebar(
-    
-    h4("Map filters"),
-    
-    pickerInput(
-      "map_landuse",
-      "Land use:",
-      choices = c("All", "Cropland", "Plantation", "Pasture"),
-      selected = "All"
-    ),
-    
-    pickerInput(
-      "map_intensity",
-      "Intensity:",
-      choices = c("All", "Low", "Medium", "High"),
-      selected = "All"
-    ),
-    
-    pickerInput(
-      "map_crop_group",
-      "Crop group:",
-      choices = c(
-        "All",
-        sort(setdiff(unique(data_type$crop_group),
-                     c("Abandoned", "Pasture")))
-      ),
-      selected = "All"
-    ),
-    
-    actionButton("update_map", "Apply map filters"),
-    
-    hr(),
-    
-    h4("Timeseries filters"),
-    
-    pickerInput(
-      "intensity",
-      "Intensity:",
-      choices = c("All", sort(unique(data_type$intensity))),
-      selected = "All",
-      multiple = TRUE,
-      options = list(`actions-box` = TRUE)
-    ),
-    
-    pickerInput(
-      "region",
-      "Region:",
-      choices = c("All", sort(unique(data_type$country_group))),
-      selected = "All",
-      multiple = TRUE,
-      options = list(`actions-box` = TRUE)
-    ),
-    
-    pickerInput(
-      "country",
-      "Country:",
-      choices = c("All", sort(unique(data_type$country))),
-      selected = "All",
-      multiple = TRUE,
-      options = list(`actions-box` = TRUE)
-    ),
-    
-    pickerInput(
-      "landuse",
-      "Land use:",
-      choices = c("All", sort(unique(data_type$LU_type))),
-      selected = "All",
-      multiple = TRUE,
-      options = list(`actions-box` = TRUE)
-    ),
-    
-    pickerInput(
-      "crop_group",
-      "Crop group:",
-      choices = c(
-        "All",
-        sort(setdiff(unique(data_type$crop_group),
-                     c("Abandoned", "Pasture")))
-      ),
-      selected = "All",
-      multiple = TRUE,
-      options = list(`actions-box` = TRUE)
-    ),
-    
-    pickerInput(
-      "crop_type",
-      "Crop type:",
-      choices = c(
-        "All",
-        sort(setdiff(unique(data_type$crop_type),
-                     c("Abandoned", "Pasture")))
-      ),
-      selected = "All",
-      multiple = TRUE,
-      options = list(`actions-box` = TRUE)
-    ),
-    
-    selectInput(
-      "value_type",
-      "Value:",
-      choices = c(
-        "Total impact",
-        "Absolute change since 2000",
-        "Relative change since 2000 (%)"
-      )
-    ),
-    
-    sliderInput(
-      "year_range",
-      "Year range:",
-      min = min(data_type$year),
-      max = max(data_type$year),
-      value = c(min(data_type$year), max(data_type$year))
-    )
-  ),
-  div(
-    #style = "height: 100vh; overflow-y: auto;",
-    
-    layout_column_wrap(
-      width = 1,
-      
-      card(
-        card_header("Spatial impact"),
-        plotlyOutput("impact_map", height = 250)
-      ),
-      
-      layout_columns(
-        col_widths = c(6, 6),
-        card(plotlyOutput("plot_intensity", height = 300)),
-        card(plotlyOutput("plot_landuse", height = 300)),
-        card(plotlyOutput("plot_region", height = 300)),
-        card(plotlyOutput("plot_croptype", height = 300))
-      )
-    )
-  ),
-  fillable = FALSE,
-  theme = bs_theme(preset = "minty")
-)
-
-
-# Environment to cache loaded RDS
-raster_df_cache <- new.env(parent = emptyenv())
-
-get_raster_df <- function(rds_path) {
-  if (exists(rds_path, envir = raster_df_cache)) {
-    return(get(rds_path, envir = raster_df_cache))
-  }
-  df <- readRDS(rds_path)
-  assign(rds_path, df, envir = raster_df_cache)
-  df
+# Where the map PNGs live -----------------------------------------------------
+IN_BROWSER <- grepl("emscripten", R.version$platform)
+if (IN_BROWSER) {
+  # absolute URL: relative paths would be resolved inside shinylive's
+  # service-worker scope and return 404
+  SITE     <- "https://vrouns.github.io/global-agricultural-intensification-biodiversity/"
+  MAP_BASE <- paste0(SITE, "maps/")
+  START_URL <- SITE
+} else {
+  addResourcePath("maps", normalizePath("../site_maps"))   # local testing
+  MAP_BASE <- "maps/"
+  START_URL <- "#"
 }
 
-# server ----------------------------------------------------------------
+data_type  <- readRDS("data_app.rds")
+map_lookup <- readRDS("map_lookup.rds")
+
+lvl_intensity <- c("Abandoned", "High", "Medium", "Low")
+lvl_landuse   <- c("Abandoned", "Cropland", "Plantation", "Pasture")
+lvl_region    <- c("Brazil", "Peru", "Other South America", "Guatemala",
+                   "Other North America", "Indonesia", "Other Asia and Pacific",
+                   "DR Congo", "Tanzania", "Other Africa", "Europe")
+
+cols <- c(
+  "High" = "#01665e", "Medium" = "#35978f", "Low" = "#80cdc1", "Abandoned" = "#DCD4D0",
+  "Cropland" = "#8c510a", "Pasture" = "#dfc27d", "Plantation" = "#bf812d",
+  "Brazil" = "#900000", "Peru" = "#ee2400", "Other South America" = "#FFB2B2",
+  "Guatemala" = "#5588ff", "Other North America" = "#9CC9EE",
+  "Indonesia" = "#762a83", "Other Asia and Pacific" = "#c2a5cf",
+  "DR Congo" = "#6B990F", "Tanzania" = "#A3CC51", "Other Africa" = "#E5FFB2",
+  "Europe" = "#E69F60",
+  "bananas" = "#e3b505", "leguminous crops" = "#5B8E8A", "maize" = "#588157",
+  "plantain" = "#AA7711", "oilpalm" = "#D81E5B", "cocoa" = "#C47F45",
+  "other cereals" = "#8CD790", "other crops" = "#B9B0AB",
+  "other fruits and nuts" = "#FFA420", "other oilseed crops" = "#F0544F",
+  "rice" = "#4F6D4E", "soybeans" = "#BE6C77",
+  "sugar beverage and spice crops" = "#8E6C88",
+  "vegetables, melons and root/tuber crops" = "#7A9E3A"
+)
+
+lev <- function(x) sort(levels(x))
+crop_groups <- setdiff(lev(data_type$crop_group), c("Abandoned", "Pasture"))
+map_groups  <- sort(setdiff(unique(map_lookup$crop_group), "all"))
+
+multi <- function(id, label, choices) {
+  selectizeInput(id, label, choices = c("All", choices), selected = "All",
+                 multiple = TRUE, options = list(plugins = list("remove_button")))
+}
+
+# UI --------------------------------------------------------------------------
+explorer <- layout_sidebar(
+  sidebar = sidebar(
+    width = 300,
+    h5("Map"),
+    selectInput("map_landuse",   "Land use",   c("All", "Cropland", "Plantation", "Pasture")),
+    selectInput("map_intensity", "Intensity",  c("All", "Low", "Medium", "High")),
+    selectInput("map_crop_group","Crop group", c("All", map_groups)),
+    hr(),
+    h5("Time series"),
+    multi("intensity",  "Intensity",  lvl_intensity),
+    multi("region",     "Region",     intersect(lvl_region, lev(data_type$country_group))),
+    multi("country",    "Country",    lev(data_type$country)),
+    multi("landuse",    "Land use",   intersect(lvl_landuse, lev(data_type$LU_type))),
+    multi("crop_group", "Crop group", crop_groups),
+    multi("crop_type",  "Crop type",  setdiff(lev(data_type$crop_type), c("Abandoned", "Pasture"))),
+    selectInput("value_type", "Value",
+                c("Total impact", "Absolute change since start year", "Relative change since start year (%)")),
+    sliderInput("year_range", "Years", min(data_type$year), max(data_type$year),
+                value = range(data_type$year), sep = "", step = 1)
+  ),
+  card(card_header(textOutput("map_title", inline = TRUE)), uiOutput("impact_map")),
+  layout_columns(
+    col_widths = c(6, 6),
+    card(plotlyOutput("plot_intensity", height = 300)),
+    card(plotlyOutput("plot_landuse",   height = 300)),
+    card(plotlyOutput("plot_region",    height = 300)),
+    card(plotlyOutput("plot_croptype",  height = 300))
+  )
+)
+
+ui <- page_navbar(
+  id = "nav",
+  title = "Farming & Biodiversity 2000–2024",
+  theme = bs_theme(preset = "minty"),
+  fillable = FALSE,
+  nav_panel("Explorer", explorer),
+  nav_spacer(),
+  nav_item(tags$a("← Start / About", href = START_URL, target = "_top"))
+)
+
+# Server ------------------------------------------------------------------------
 server <- function(input, output, session) {
-  
-  filtered_data <- reactive({
-    df <- data_type
-    if (!("All" %in% input$region))     df <- df %>% filter(country_group %in% input$region)
-    if (!("All" %in% input$intensity))  df <- df %>% filter(intensity %in% input$intensity)
-    if (!("All" %in% input$landuse))    df <- df %>% filter(LU_type %in% input$landuse)
-    if (!("All" %in% input$crop_group)) df <- df %>% filter(crop_group %in% input$crop_group)
-    if (!("All" %in% input$country))   df <- df %>% filter(country %in% input$country)
-    if (!("All" %in% input$crop_type)) df <- df %>% filter(crop_type %in% input$crop_type)
-    df %>% filter(year >= input$year_range[1], year <= input$year_range[2])
+
+  # ---- dependent pickers -----------------------------------------------------
+  observeEvent(input$region, ignoreInit = TRUE, {
+    ch <- if ("All" %in% input$region) lev(data_type$country) else
+      sort(unique(as.character(data_type$country[data_type$country_group %in% input$region])))
+    updateSelectizeInput(session, "country", choices = c("All", ch), selected = "All")
   })
-  
-  compute_metrics <- function(df, group_name) {
-    df_sum <- df %>%
-      group_by(.data[[group_name]], year) %>%
-      summarise(impact = sum(impact, na.rm = TRUE), .groups = "drop") %>%
-      rename(!!group_name := .data[[group_name]])
-    
-    base <- df_sum %>% filter(year == 2000) %>% select(all_of(group_name), impact_2000 = impact)
-    
-    df_sum %>%
-      left_join(base, by = group_name) %>%
-      mutate(
-        abs_change = impact - coalesce(impact_2000, 0),
-        rel_change = ifelse(is.na(impact_2000) | impact_2000 == 0, NA, (impact / impact_2000 - 1) * 100)
-      )
-  }
-  
-  render_group_plot <- function(group_name, title) {
+  observeEvent(input$crop_group, ignoreInit = TRUE, {
+    ch <- if ("All" %in% input$crop_group) setdiff(lev(data_type$crop_type), c("Abandoned", "Pasture")) else
+      sort(unique(as.character(data_type$crop_type[data_type$crop_group %in% input$crop_group])))
+    updateSelectizeInput(session, "crop_type", choices = c("All", ch), selected = "All")
+  })
+
+  # ---- time series -----------------------------------------------------------
+  keep <- function(x, sel) if (is.null(sel) || "All" %in% sel) TRUE else x %in% sel
+
+  filtered <- reactive({
+    d <- data_type
+    yr <- input$year_range
+    d[keep(d$country_group, input$region) & keep(d$country, input$country) &
+      keep(d$intensity, input$intensity) & keep(d$LU_type, input$landuse) &
+      keep(d$crop_group, input$crop_group) & keep(d$crop_type, input$crop_type) &
+      d$year >= yr[1] & d$year <= yr[2], , drop = FALSE]
+  }) |> debounce(300)
+
+  group_plot <- function(var, title, levels = NULL) {
     renderPlotly({
-      df <- compute_metrics(filtered_data(), group_name)
-      if (nrow(df) == 0) return(NULL)
-      
-      yvar <- switch(input$value_type,
-                     "Total impact" = "impact",
-                     "Absolute change since 2000" = "abs_change",
-                     "Relative change since 2000 (%)" = "rel_change")
-      
-      if (input$value_type == "Relative change since 2000 (%)") {
-        p <- ggplot(df, aes(x = year, y = .data[[yvar]], color = .data[[group_name]], group = .data[[group_name]])) +
-          geom_line(size = 1) +
-          scale_color_manual(values = cols, name = NULL) +
-          labs(title = title, y = "Relative change (%)", x = NULL) +
-          theme(legend.title = element_blank())
+      d <- filtered()
+      validate(need(nrow(d) > 0, "No data for this selection."))
+      s <- d |>
+        group_by(g = as.character(.data[[var]]), year) |>
+        summarise(impact = sum(impact, na.rm = TRUE), .groups = "drop") |>
+        group_by(g) |>
+        mutate(base = impact[year == min(year)][1],
+               abs  = impact - coalesce(base, 0),
+               rel  = ifelse(is.na(base) | base == 0, NA, (impact / base - 1) * 100)) |>
+        ungroup()
+      lv <- if (is.null(levels)) sort(unique(s$g)) else intersect(levels, unique(s$g))
+      s$g <- factor(s$g, levels = lv)
+      y <- switch(input$value_type, "Total impact" = ~impact,
+                  "Absolute change since start year" = ~abs,
+                  "Relative change since start year (%)" = ~rel)
+      pal <- cols[lv]; pal[is.na(pal)] <- "#999999"; names(pal) <- lv
+      p <- if (input$value_type == "Relative change since start year (%)") {
+        plot_ly(s, x = ~year, y = y, color = ~g, colors = pal,
+                type = "scatter", mode = "lines")
       } else {
-        p <- ggplot(df, aes(x = year, y = .data[[yvar]], fill = .data[[group_name]])) +
-          geom_bar(stat = "identity") +
-          scale_fill_manual(values = cols, name = NULL) +
-          labs(title = title, y = input$value_type, x = NULL)
+        plot_ly(s, x = ~year, y = y, color = ~g, colors = pal, type = "bar") |>
+          layout(barmode = "relative")
       }
-      ggplotly(p)  %>%
-        layout(
-          # legend = list(
-          #   orientation = "v",
-          #   x = 0,
-          #   y = 1)
-           )
+      p |>
+        layout(title = list(text = title, x = 0.02),
+               xaxis = list(title = ""),
+               yaxis = list(title = input$value_type, exponentformat = "e"),
+               legend = list(font = list(size = 10))) |>
+        config(displaylogo = FALSE)
     })
   }
-  
-  output$plot_intensity <- render_group_plot("intensity_f", "By Intensity")
-  output$plot_landuse <- render_group_plot("lu_type_f", "By Land Use Type")
-  output$plot_region <- render_group_plot("region_f", "By Region")
-  output$plot_croptype <- render_group_plot("crop_group_f", "By Crop Group")
-  # Conditional crop-type plot
-  
-  # Bei region filter nur jeweilige Countries in den regions anzeigen
-  observeEvent(input$region, {
-    # Wenn ALL gewählt ist → alle Länder anzeigen
-    if ("All" %in% input$region) {
-      updatePickerInput(
-        session,
-        inputId = "country",
-        choices = c("All", sort(unique(data_type$country))),
-        selected = "All"
-      )
-      return()
-    }
-    
-    # Welche Länder gehören zu den gewählten Regionen?
-    valid_countries <- data_type %>%
-      filter(country_group %in% input$region) %>%
-      pull(country) %>%
-      unique() %>%
-      sort()
-    
-    updatePickerInput(
-      session,
-      inputId = "country",
-      choices = c("All", valid_countries),
-      selected = "All"
-    )
-  })
-  
-  # Same for crop types 
-  observeEvent(input$crop_group, {
-    # Wenn ALL gewählt ist → alle Länder anzeigen
-    if ("All" %in% input$crop_group) {
-      updatePickerInput(
-        session,
-        inputId = "crop_type",
-        choices = c("All", sort(unique(data_type$crop_type))),
-        selected = "All"
-      )
-      return()
-    }
-    
-    # Welche Länder gehören zu den gewählten Regionen?
-    valid_crops <- data_type %>%
-      filter(crop_group %in% input$crop_group) %>%
-      pull(crop_type) %>%
-      unique() %>%
-      sort()
-    
-    updatePickerInput(
-      session,
-      inputId = "crop_type",
-      choices = c("All", valid_crops),
-      selected = "All"
-    )
-  })
+  output$plot_intensity <- group_plot("intensity",     "By intensity", lvl_intensity)
+  output$plot_landuse   <- group_plot("LU_type",       "By land use",  lvl_landuse)
+  output$plot_region    <- group_plot("country_group", "By region",    lvl_region)
+  output$plot_croptype  <- group_plot("crop_group",    "By crop group")
 
-  # plot maps --------------------------------------------------------------------
-
-  
-  # Default filters (before any button click)
-  default_filters <- reactive({
-    tibble(
-      landuse    = "all",
-      crop_group = "all",
-      intensity  = "all"
-    )
+  # ---- map (pre-rendered PNG) -----------------------------------------------
+  map_sel <- reactive({
+    map_lookup |>
+      filter(landuse    == tolower(input$map_landuse),
+             crop_group == ifelse(input$map_crop_group == "All", "all", input$map_crop_group),
+             intensity  == tolower(input$map_intensity))
   })
-  
-  # Event-reactive that updates only when button is clicked
-  filter_map <- eventReactive(input$update_map, {
-    tibble(
-      landuse    = tolower(input$map_landuse),
-      crop_group = tolower(gsub(" ", "_", input$map_crop_group)),
-      intensity  = tolower(input$map_intensity)
-    )
-  }, ignoreNULL = FALSE) # <-- important to allow first use
-  
-  # A helper that uses default if eventReactive hasn't fired yet
-  current_filters <- reactive({
-    if (is.null(filter_map())) {
-      default_filters()
-    } else {
-      filter_map()
+  output$map_title <- renderText({
+    paste0("Change in biodiversity impact 2000-2024 | Land use: ", input$map_landuse,
+           " | Intensity: ", input$map_intensity, " | Crop group: ", input$map_crop_group)
+  })
+  output$impact_map <- renderUI({
+    m <- map_sel()
+    if (nrow(m) == 0) {
+      return(div(class = "alert alert-warning",
+                 "No map for this combination. Crop-group maps exist for cropland and ",
+                 "plantations only – set 'Land use' to All, Cropland or Plantation."))
     }
+    tags$img(src = paste0(MAP_BASE, m$png[1]), style = "width:100%; height:auto;",
+             alt = "Map of change in biodiversity impact 2000-2024", loading = "lazy")
   })
-  
-  selected_raster_df <- reactive({
-    f <- raster_lookup |>
-      filter(
-        landuse == filter_map()$landuse,
-        crop_group == filter_map()$crop_group,
-        intensity == filter_map()$intensity
-      ) |>
-      pull(file)
-    cat("DEBUG: raster_lookup returned:\n")
-    print(f)
-    print(paste("landuse", filter_map()$landuse, 
-          "cropgroup ", filter_map()$crop_group,
-          "intensity ", filter_map()$intensity))
-    
-    req(length(f) == 1)
-    
-    # full path in the downsampled folder
-    rds_path <- file.path("croptype_df", f)
-    
-    cat("DEBUG: Trying to load RDS:\n")
-    print(rds_path)
-    cat("File exists?", file.exists(rds_path), "\n")
-    
-    req(file.exists(rds_path))
-    
-    get_raster_df(rds_path)
-  })
-  
-  
-  # define breaks 
-  breaks = c(-1e-09,-1e-10,-1.0e-11,
-             0.000e+00,
-             1e-11, 1e-10, 1e-09)
-  
-  output$impact_map <- renderPlotly({
-    df_r <- selected_raster_df()
-    if (is.null(df_r)) {
-      # Create a dummy data.frame for the message
-      df_r <- data.frame(
-        x = 0, y = 0, impact = 0, 
-        message = paste0("No raster for this combination: Land use: ", input$map_landuse,
-                            " | Intensity: ", input$map_intensity,
-                            " | Crop group: ", input$map_crop_group)
-      )
-      p <- ggplot(df_r, aes(x, y)) +
-        geom_text(aes(label = message), size = 10, color = "red") +
-        theme_void()
-    } else {
-      
-    
-      map_r <- ggplot(df_r, aes(x, y, fill = impact)) +
-        geom_tile(color = NA) +
-        scale_fill_gradientn(
-          colors = coolwarm_hcl,
-          na.value = "white",
-          trans = pseudo_log_trans(sigma = 1e-13),
-          name = expression(Delta*PSL["glo"]),
-          breaks = breaks
-        ) +
-        labs(title = paste0("Biodiversity impact change 2000-2019 \n",
-                            "Land use: ", input$map_landuse,
-                            " | Intensity: ", input$map_intensity,
-                            " | Crop group: ", input$map_crop_group),
-             y = NULL, x = NULL) +
-        theme(
-          panel.grid = element_blank(),
-          axis.title = element_blank(),
-          axis.text = element_blank(),
-          axis.ticks = element_blank()
-        )
-      
-      ggplotly(map_r)
-    }
-  })
-  
 }
 
-
-# Run the App -------------------------------------------------------------
-shinyApp(ui = ui, server = server)
+shinyApp(ui, server)
